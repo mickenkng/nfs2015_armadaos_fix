@@ -1,0 +1,92 @@
+# Need for Speed (2015) — Armada OS Fix & Diagnostics
+
+Helper toolkit to diagnose, test quick fixes, and build an easy-to-install fix for **Need for Speed (2015)** (Steam AppID `1262540`) on **Armada OS** (ARM64 handhelds).
+
+See [PLAN.md](PLAN.md) for the full 4-phase roadmap (from zero-compile quick fixes & hang diagnostics up to custom ARM64 Proton/FEXCore builds if required).
+
+---
+
+## Quick Start on Armada OS
+
+Switch to **Desktop Mode** on your handheld (or connect over **SSH**) and open **Konsole**, then run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mickenkng/nfs2015_armadaos_fix/main/install.sh | bash
+```
+
+Or clone manually:
+
+```bash
+git clone https://github.com/mickenkng/nfs2015_armadaos_fix.git ~/nfs2015_armadaos_fix
+cd ~/nfs2015_armadaos_fix
+./nfs2015-armada.sh
+```
+
+Running `./nfs2015-armada.sh` with no arguments opens an interactive menu.
+
+---
+
+## Step-by-Step Guide (Phase 1)
+
+### 1. Switch from CachyOS/GE-Proton to Official Armada Proton
+Latest **Armada Proton** ships 26 custom FEX patches and 29 Wine ARM64EC patches specifically for Armada OS (including EA overlay hybrid export redirects, x64 debug registers, RWX syscall writes, and Denuvo inline syscall fixes).
+
+```bash
+./nfs2015-armada.sh install-armada-proton
+```
+
+Then restart Steam (or return to Gaming Mode) -> **Need for Speed** -> **Properties** -> **Compatibility** -> check **Force the use of a specific Steam Play compatibility tool** -> select **Armada Proton**.
+
+### 2. Repair the EA Desktop Prefix
+Fixes the known empty `EA Desktop?` stub folder and disables EA's `IGO64.dll` / `IGO32.dll` overlay (fully reversible with `--restore`):
+
+```bash
+./nfs2015-armada.sh fix-prefix
+```
+
+### 3. Install the Launch Wrapper & Hang Monitor
+```bash
+./nfs2015-armada.sh install-wrapper
+```
+
+Copy the Steam Launch Options line it prints into **Need for Speed** -> **Properties** -> **General** -> **Launch Options**:
+
+```text
+/usr/libexec/armada/armada-game-launch ~/.local/bin/nfs2015-armada-launch %command%
+```
+
+*(Keep `/usr/libexec/armada/armada-game-launch` first so Armada Control's GPU/power/Turnip settings continue working.)*
+
+### 4. Test Profiles in Order
+Switch profiles anytime without touching Steam Launch Options:
+
+```bash
+./nfs2015-armada.sh set-profile <profile>
+```
+
+Recommended order to test:
+
+| Profile | What it tests |
+|---|---|
+| `baseline-diag` | Pure **Armada Proton** + full diagnostics (test this first after switching from CachyOS Proton!) |
+| `ea-cpuid-fix` | Adds `FEX_HOSTFEATURES=disableavx` + hides hypervisor bit (fixes 32-bit `ActivationUI.exe` vs 64-bit EA App CPUID mismatch) |
+| `denuvo-smc-full` | Switches FEX SMC checks from `mtrack` page faults to `full` + hides hypervisor bit + `PROTON_NO_ESYNC=1` |
+| `ea-fast-boot` | Same as `denuvo-smc-full` + `disableavx`, with `WINEDEBUG=-all` so debug logging cannot stall a cold Denuvo boot (wait up to 3–5 minutes on first run!) |
+| `denuvo-safe` | Maximum compatibility fallback (disables multiblock, x87 reduced precision, esync/fsync/ntsync) |
+
+> **Tip on EA rate limits**: Don't launch more than 4–5 times in a single hour if `ActivationUI.exe` keeps re-prompting, or EA's servers may temporarily trigger a "Too many computers" lockout for 24 hours.
+
+### 5. Collect Logs if It Still Hangs
+If it still stays on a black screen / spinning loader after Origin/EA login, let it sit for **~90 seconds** (so the hang monitor captures CPU spin vs deadlock wait channels), close the game, and run:
+
+```bash
+./nfs2015-armada.sh collect-logs
+```
+
+This prints a **Triage Summary** right in your terminal and creates a redacted archive at `~/nfs2015-armada-diag-<timestamp>.tar.gz` (emails and auth tokens are automatically stripped). Share the summary (or bundle) so we can pinpoint the exact bug and build targeted FEX/Wine patches in Phase 3.
+
+---
+
+## Undo / Cleanup
+- Restore EA prefix changes: `./nfs2015-armada.sh fix-prefix --restore`
+- Remove wrapper: remove `~/.local/bin/nfs2015-armada-launch` from Steam Launch Options (back to `/usr/libexec/armada/armada-game-launch %command%`).

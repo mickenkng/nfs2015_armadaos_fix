@@ -1,0 +1,18 @@
+# Diagnostic bundles and local logs
+*.tar.gz
+*.log
+diag-output/
+.cache/
+
+# Build outputs (for future custom Proton/FEX phases)
+build/
+dist/
+*.wcp
+*.sha256
+
+# Editor / OS junk
+.DS_Store
+*.swp
+*~
+__pycache__/
+*.pyc
