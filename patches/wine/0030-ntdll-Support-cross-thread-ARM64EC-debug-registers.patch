@@ -60,7 +60,7 @@ index b425ab4..459c20d 100644
 +    }
 +    *is_self = FALSE;
 +    if (!pBTCpu64SetThreadDebugRegisters || !pBTCpu64GetThreadDebugRegisters) return FALSE;
-+    if (syscall_NtQueryInformationThread( handle, ThreadBasicInformation, &tbi, sizeof(tbi), NULL ))
++    if (NtQueryInformationThread( handle, ThreadBasicInformation, &tbi, sizeof(tbi), NULL ))
 +        return FALSE;
 +    if (tbi.ClientId.UniqueProcess != NtCurrentTeb()->ClientId.UniqueProcess) return FALSE;
 +    *tid_out = (DWORD)(ULONG_PTR)tbi.ClientId.UniqueThread;
