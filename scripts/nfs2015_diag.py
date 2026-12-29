@@ -37,6 +37,7 @@ PROFILES_INFO = {
     "denuvo-smc-full": "Switches FEX SMC checks from mtrack page-faults to full checks + hides hypervisor bit + no esync.",
     "denuvo-safe": "Maximum compatibility (full SMC, disableavx, no multiblock, full x87, TSO on, sync off).",
     "ea-fast-boot": "Same as denuvo-smc-full + disableavx, with WINEDEBUG=-all so logging cannot slow cold boot.",
+    "dbrv-diag": "Fast FEX (Multiblock=1) + focused Wine trace (+seh,+process,+thread) to capture exact /dbrv= relaunch cause.",
 }
 
 
@@ -745,6 +746,56 @@ def copy_bounded_redacted(src: pathlib.Path, dst: pathlib.Path, head_lines: int 
     dst.write_text("".join(redact_text(line) for line in selected), encoding="utf-8")
 
 
+def extract_nfs_events(src: pathlib.Path, dst: pathlib.Path, max_lines: int = 15000) -> int:
+    """Extract all NFS16/ActivationUI, process, thread, and SEH events across the entire log."""
+    noise_re = re.compile(
+        r"(GetEnvironmentVariableW|ExpandEnvironmentStringsW|RtlGetExtendedContextLength2|"
+        r"netprofm:list_manager_GetConnectivity|register_module_exception_directory|"
+        r"trace:loaddll:build_module|NtQueryInformationProcess \(0xffffffffffffffff,0x00000003,)"
+    )
+    event_re = re.compile(
+        r"(NFS16|dbrv|ActivationUI|NtCreateUserProcess|CreateProcessInternalW|NtTerminateProcess|"
+        r"SetEnvironmentVariable|dispatch_exception|call_vectored_handlers|call_seh_handlers|"
+        r"RtlUnwind|RtlRestoreContext|RtlLocateExtendedFeature|SetContext|GetContext|"
+        r"SINGLE_STEP|80000004|ffffff|debug_buffer|RtlIsEcCode|err:|DXVK|Vulkan|Game fix|FEX)",
+        re.IGNORECASE,
+    )
+    tid_spawn_re = re.compile(r"NtCreateUserProcess.*(?:NFS16|ActivationUI).*?\btid\s+([0-9a-f]{4})\b", re.IGNORECASE)
+    tid_load_re = re.compile(r"^([0-9a-f]{4}):trace:loaddll:build_module Loaded.*(?:NFS16|ActivationUI)", re.IGNORECASE)
+    line_tid_re = re.compile(r"^([0-9a-f]{4}):")
+
+    nfs_tids: set[str] = set()
+    with src.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = tid_spawn_re.search(line)
+            if m:
+                nfs_tids.add(m.group(1).lower())
+            m2 = tid_load_re.match(line)
+            if m2:
+                nfs_tids.add(m2.group(1).lower())
+
+    out_lines: list[str] = [
+        f"# Filtered NFS16/ActivationUI & SEH/process timeline extracted from {src.name}\n",
+        f"# Discovered NFS16/ActivationUI main TIDs: {', '.join(sorted(nfs_tids)) or '(none)'}\n\n",
+    ]
+    kept = 0
+    with src.open("r", encoding="utf-8", errors="replace") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if noise_re.search(line):
+                continue
+            tm = line_tid_re.match(line)
+            tid_match = bool(tm and tm.group(1).lower() in nfs_tids)
+            if tid_match or event_re.search(line):
+                out_lines.append(f"L{lineno}: {redact_text(line)}")
+                kept += 1
+                if kept >= max_lines:
+                    out_lines.append(f"\n# [Truncated after {max_lines} matched lines]\n")
+                    break
+
+    dst.write_text("".join(out_lines), encoding="utf-8")
+    return kept
+
+
 def cmd_collect_logs(args: argparse.Namespace) -> int:
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     out_archive = pathlib.Path(args.output) if args.output else (pathlib.Path.home() / f"nfs2015-armada-diag-{ts}.tar.gz")
@@ -787,11 +838,13 @@ def cmd_collect_logs(args: argparse.Namespace) -> int:
                     )
             for plog in sorted(rdir.glob("steam-*.log")):
                 copy_bounded_redacted(plog, dst_run / plog.name)
+                extract_nfs_events(plog, dst_run / "nfs16-events.log")
 
         # Also pick up default ~/steam-1262540.log if present
         home_log = pathlib.Path.home() / f"steam-{APP_ID}.log"
         if home_log.is_file():
             copy_bounded_redacted(home_log, stage / f"home-steam-{APP_ID}.log")
+            extract_nfs_events(home_log, stage / "home-nfs16-events.log")
 
         if triage_blocks:
             full_triage = "\n".join(triage_blocks)

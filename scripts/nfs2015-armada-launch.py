@@ -149,6 +149,27 @@ PROFILES: dict[str, dict[str, Any]] = {
             "PROTON_NO_ESYNC": "1",
         },
     },
+    "dbrv-diag": {
+        "description": "Fast FEX (Multiblock=1) + focused Wine trace (+seh,+process,+thread) to capture exact /dbrv= relaunch cause.",
+        "fex_config": {
+            "TSOEnabled": "1",
+            "HalfBarrierTSOEnabled": "1",
+            "VectorTSOEnabled": "0",
+            "MemcpySetTSOEnabled": "0",
+            "Multiblock": "1",
+            "X87ReducedPrecision": "1",
+        },
+        "env": {
+            "PROTON_LOG": "1",
+            "WINEDEBUG": "+seh,+process,+thread",
+            "FEX_TSOENABLED": "1",
+            "FEX_HALFBARRIERTSOENABLED": "1",
+            "FEX_VECTORTSOENABLED": "0",
+            "FEX_MEMCPYSETTSOENABLED": "0",
+            "FEX_MULTIBLOCK": "1",
+            "FEX_X87REDUCEDPRECISION": "1",
+        },
+    },
 }
 
 WATCH_PROC_RE = re.compile(
