@@ -26,11 +26,18 @@ ARMADA_PROTON_API = "https://api.github.com/repos/armada-os/armada-proton/releas
 CUSTOM_PROTON_API = "https://api.github.com/repos/mickenkng/nfs2015_armadaos_fix/releases/latest"
 CONFIG_DIR = pathlib.Path.home() / ".config" / "nfs2015-armada-fix"
 CACHE_DIR = pathlib.Path.home() / ".cache" / "nfs2015-armada-fix"
+EA_BACKUP_DIR = pathlib.Path.home() / ".local" / "share" / "nfs2015-armada-fix" / "ea-backups"
 RUNS_DIR = CACHE_DIR / "runs"
 WRAPPER_DST = pathlib.Path.home() / ".local" / "bin" / "nfs2015-armada-launch"
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 WRAPPER_SRC = SCRIPT_DIR / "nfs2015-armada-launch.py"
 BACKUP_SUFFIX = ".bak-nfs2015fix"
+
+EA_STATE_REL_PATHS = (
+    "drive_c/ProgramData/Electronic Arts/EA Services/License",
+    "drive_c/users/steamuser/AppData/Local/Electronic Arts/EA Desktop",
+    "drive_c/ProgramData/EA Desktop",
+)
 
 PROFILES_INFO = {
     "baseline-diag": "No overrides; captures Proton/Wine logs + live thread/hang snapshots.",
@@ -859,7 +866,7 @@ def cmd_collect_logs(args: argparse.Namespace) -> int:
             triage = analyze_run(rdir)
             triage_blocks.append(triage)
             (dst_run / "triage-summary.txt").write_text(redact_text(triage), encoding="utf-8")
-            for fname in ("run-meta.json", "run-result.json", "fex-app-config.json", "proc-samples.jsonl"):
+            for fname in ("run-meta.json", "run-result.json", "fex-app-config.json", "proc-samples.jsonl", "dbrv-guard.txt"):
                 src_f = rdir / fname
                 if src_f.is_file():
                     (dst_run / fname).write_text(
@@ -894,6 +901,174 @@ def cmd_collect_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+def find_running_ea_processes() -> list[tuple[int, str]]:
+    running: list[tuple[int, str]] = []
+    proc_root = pathlib.Path("/proc")
+    if not proc_root.is_dir():
+        return running
+    skip_pids = {str(os.getpid()), str(os.getppid())}
+    target_exes = ("eadesktop.exe", "eabackgroundservice.exe", "nfs16.exe", "activationui.exe")
+    target_comms = ("eadesktop.exe", "eabackgroundser", "nfs16.exe", "activationui.ex")
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit() or entry.name in skip_pids:
+            continue
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip().lower()
+            raw_args = (entry / "cmdline").read_bytes().split(b"\x00")
+            args = [a.decode("utf-8", errors="replace") for a in raw_args if a]
+        except OSError:
+            continue
+        if not args:
+            continue
+        matched = comm in target_comms
+        if not matched:
+            for tok in args[:3]:
+                base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                if base in target_exes:
+                    matched = True
+                    break
+        if matched:
+            running.append((int(entry.name), " ".join(args)[:120]))
+    return running
+
+
+def cmd_backup_ea(args: argparse.Namespace) -> int:
+    steam_roots = find_steam_roots()
+    libs = find_steam_libraries(steam_roots)
+    nfs = locate_nfs2015(libs)
+    compat_dir = nfs["compat_dir"]
+    if not compat_dir or not (compat_dir / "pfx").is_dir():
+        print("ERROR: Could not find NFS 2015 prefix (compatdata/1262540/pfx).", file=sys.stderr)
+        return 1
+    pfx = compat_dir / "pfx"
+
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    label = re.sub(r"[^A-Za-z0-9._-]+", "-", args.name.strip()) if args.name else ts
+    snap_dir = EA_BACKUP_DIR / label
+    if snap_dir.exists():
+        snap_dir = EA_BACKUP_DIR / f"{label}-{ts}"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+
+    saved: list[str] = []
+    dlf_files: list[str] = []
+    for rel in EA_STATE_REL_PATHS:
+        src = pfx / rel
+        if not src.exists():
+            print(f"  [skip] Not present yet: {rel}")
+            continue
+        dst = snap_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dst, symlinks=True, ignore_dangling_symlinks=True)
+        saved.append(rel)
+        if rel.endswith("License"):
+            dlf_files = sorted(p.name for p in dst.glob("*.dlf"))
+        print(f"  [saved] {rel}")
+
+    if not saved:
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        print("ERROR: No EA license or session directories found in the prefix yet.", file=sys.stderr)
+        return 1
+
+    manifest = {
+        "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "prefix": str(pfx),
+        "saved_paths": saved,
+        "dlf_files": dlf_files,
+    }
+    (snap_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    latest = EA_BACKUP_DIR / "latest"
+    try:
+        if latest.is_symlink() or latest.exists():
+            latest.unlink()
+        latest.symlink_to(snap_dir.name)
+    except OSError:
+        pass
+
+    print("")
+    print(f"EA license & session backup saved to: {snap_dir}")
+    print(f"  .dlf licenses captured: {', '.join(dlf_files) or '(none)'}")
+    print("Restore anytime with:  ./nfs2015-armada.sh restore-ea")
+    return 0
+
+
+def cmd_restore_ea(args: argparse.Namespace) -> int:
+    if args.list:
+        if not EA_BACKUP_DIR.is_dir():
+            print("No EA backups found yet. Run './nfs2015-armada.sh backup-ea' after a clean login.")
+            return 0
+        snaps = sorted(p for p in EA_BACKUP_DIR.iterdir() if p.is_dir() and not p.is_symlink())
+        if not snaps:
+            print("No EA backups found yet.")
+            return 0
+        latest_target = os.readlink(EA_BACKUP_DIR / "latest") if (EA_BACKUP_DIR / "latest").is_symlink() else None
+        print(f"Saved EA backups in {EA_BACKUP_DIR}:")
+        for s in snaps:
+            mark = "*" if s.name == latest_target else " "
+            dlf_info = ""
+            mf = s / "manifest.json"
+            if mf.is_file():
+                try:
+                    m = json.loads(mf.read_text(encoding="utf-8"))
+                    dlfs = m.get("dlf_files", [])
+                    dlf_info = f" (dlf: {', '.join(dlfs) or 'none'})"
+                except Exception:
+                    pass
+            print(f"  {mark} {s.name}{dlf_info}")
+        return 0
+
+    if not args.force:
+        running = find_running_ea_processes()
+        if running:
+            print("ERROR: Close EA Desktop / Need for Speed before restoring EA session state:", file=sys.stderr)
+            for pid, cmd in running:
+                print(f"  pid {pid}: {cmd}", file=sys.stderr)
+            print("Re-run with --force to override.", file=sys.stderr)
+            return 1
+
+    steam_roots = find_steam_roots()
+    libs = find_steam_libraries(steam_roots)
+    nfs = locate_nfs2015(libs)
+    compat_dir = nfs["compat_dir"]
+    if not compat_dir or not (compat_dir / "pfx").is_dir():
+        print("ERROR: Could not find NFS 2015 prefix (compatdata/1262540/pfx).", file=sys.stderr)
+        return 1
+    pfx = compat_dir / "pfx"
+
+    if args.source:
+        cand = pathlib.Path(args.source)
+        snap_dir = cand if cand.is_dir() else (EA_BACKUP_DIR / args.source)
+    else:
+        snap_dir = EA_BACKUP_DIR / "latest"
+
+    if not snap_dir.exists():
+        print(f"ERROR: Backup not found: {snap_dir}", file=sys.stderr)
+        print("Run './nfs2015-armada.sh restore-ea --list' to see available backups.", file=sys.stderr)
+        return 1
+    snap_dir = snap_dir.resolve()
+
+    restored = 0
+    for rel in EA_STATE_REL_PATHS:
+        src = snap_dir / rel
+        if not src.is_dir():
+            continue
+        dst = pfx / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst, symlinks=True, ignore_dangling_symlinks=True)
+        print(f"  [restored] {rel}")
+        restored += 1
+
+    if restored == 0:
+        print(f"ERROR: Backup directory {snap_dir} contained no recognized EA state folders.", file=sys.stderr)
+        return 1
+
+    print("")
+    print(f"Restored {restored} EA state folder(s) from: {snap_dir.name}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nfs2015-armada.sh",
@@ -916,6 +1091,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_fp.add_argument("--restore", action="store_true", help="Undo all prefix fixes.")
     p_fp.add_argument("--keep-overlay", action="store_true", help="Do not rename IGO64.dll / IGO32.dll.")
 
+    p_be = sub.add_parser("backup-ea", help="Back up EA Desktop login session and .dlf activation license.")
+    p_be.add_argument("--name", help="Optional backup label (defaults to UTC timestamp).")
+
+    p_re = sub.add_parser("restore-ea", help="Restore saved EA Desktop login session and .dlf license.")
+    p_re.add_argument("--from", dest="source", help="Backup name or path to restore (defaults to latest).")
+    p_re.add_argument("--list", action="store_true", help="List saved EA backups.")
+    p_re.add_argument("--force", action="store_true", help="Restore even if EA/NFS processes are running.")
+
     p_iw = sub.add_parser("install-wrapper", help="Install the Steam launch wrapper & hang monitor.")
     p_iw.add_argument("--profile", choices=list(PROFILES_INFO), default="baseline-diag", help="Initial test profile.")
 
@@ -937,6 +1120,8 @@ def main(argv: list[str] | None = None) -> int:
         "install-custom-proton": cmd_install_custom_proton,
         "install-armada-proton": cmd_install_armada_proton,
         "fix-prefix": cmd_fix_prefix,
+        "backup-ea": cmd_backup_ea,
+        "restore-ea": cmd_restore_ea,
         "install-wrapper": cmd_install_wrapper,
         "set-profile": cmd_set_profile,
         "collect-logs": cmd_collect_logs,

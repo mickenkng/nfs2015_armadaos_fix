@@ -78,7 +78,9 @@ Recommended order to test:
 | `ea-fast-boot` | Same as `denuvo-smc-full` + `disableavx`, with `WINEDEBUG=-all` so debug logging cannot stall a cold Denuvo boot (wait up to 3–5 minutes on first run!) |
 | `denuvo-safe` | Maximum compatibility fallback (disables multiblock, x87 reduced precision, esync/fsync/ntsync) |
 
-> **Tip on EA rate limits**: Don't launch more than 4–5 times in a single hour if `ActivationUI.exe` keeps re-prompting, or EA's servers may temporarily trigger a "Too many computers" lockout for 24 hours.
+> **Tip on EA rate limits (`EC:10502`)**:
+> - Right after signing in to EA Desktop once (with **Keep me signed in** checked), run `./nfs2015-armada.sh backup-ea` to back up your `.dlf` license and EA Desktop login session. Restore them anytime without re-typing credentials or burning an activation slot via `./nfs2015-armada.sh restore-ea`.
+> - The launch wrapper includes an automatic **`/dbrv=` loop guard** (`NFS2015_MAX_DBRV=1` by default): if `NFS16.exe` ever reaches `/dbrv=2`, it stops `NFS16.exe` / `ActivationUI.exe` automatically so a relaunch loop cannot burn 5 EA activations in one launch. Set `NFS2015_MAX_DBRV=0` in launch options if you ever want to disable it.
 
 ### 5. Collect Logs if It Still Hangs
 If it still stays on a black screen / spinning loader after Origin/EA login, let it sit for **~90 seconds** (so the hang monitor captures CPU spin vs deadlock wait channels), close the game, and run:
@@ -93,4 +95,5 @@ This prints a **Triage Summary** right in your terminal and creates a redacted a
 
 ## Undo / Cleanup
 - Restore EA prefix changes: `./nfs2015-armada.sh fix-prefix --restore`
+- List / restore EA login & `.dlf` backups: `./nfs2015-armada.sh restore-ea --list` / `./nfs2015-armada.sh restore-ea`
 - Remove wrapper: remove `~/.local/bin/nfs2015-armada-launch` from Steam Launch Options (back to `/usr/libexec/armada/armada-game-launch %command%`).

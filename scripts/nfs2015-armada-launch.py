@@ -300,19 +300,75 @@ def read_proc_snapshot() -> list[dict[str, Any]]:
     return rows
 
 
-def monitor_loop(stop_event: threading.Event, out_path: pathlib.Path, interval: float = 5.0, max_samples: int = 90) -> None:
-    """Periodically record process and thread states while the game runs."""
+DBRV_RE = re.compile(r"/dbrv=(\d+)", re.IGNORECASE)
+
+
+def terminate_nfs_loop(processes: list[dict[str, Any]], guard_file: pathlib.Path, dbrv_val: int, max_dbrv: int) -> None:
+    """Stop NFS16.exe / ActivationUI.exe when /dbrv= exceeds max_dbrv to protect EA's 24h activation quota."""
+    targets = [
+        p for p in processes
+        if any(tok in (p.get("comm", "") + " " + p.get("cmdline", "")).lower() for tok in ("nfs16", "activationui"))
+    ]
+    pids = [p["pid"] for p in targets]
+    msg = (
+        f"DBRV loop guard triggered at {datetime.datetime.now(datetime.timezone.utc).isoformat()}: "
+        f"saw /dbrv={dbrv_val} (> NFS2015_MAX_DBRV={max_dbrv}). "
+        f"Stopping PIDs {pids} to prevent EA EC:10502 activation burnout.\n"
+    )
+    try:
+        guard_file.write_text(msg, encoding="utf-8")
+    except OSError:
+        pass
+    print(f"[nfs2015-armada-launch] {msg}", file=sys.stderr, flush=True)
+
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(1.5)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def monitor_loop(
+    stop_event: threading.Event,
+    out_path: pathlib.Path,
+    guard_state: dict[str, Any],
+    max_dbrv: int = 1,
+    interval: float = 3.0,
+    max_samples: int = 150,
+) -> None:
+    """Periodically record process and thread states while the game runs, and enforce /dbrv= guard."""
     samples = 0
+    guard_file = out_path.parent / "dbrv-guard.txt"
     with out_path.open("a", encoding="utf-8") as fh:
         while not stop_event.is_set() and samples < max_samples:
+            procs = read_proc_snapshot()
             snapshot = {
                 "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "sample": samples,
-                "processes": read_proc_snapshot(),
+                "processes": procs,
             }
             fh.write(json.dumps(snapshot) + "\n")
             fh.flush()
             samples += 1
+
+            if max_dbrv > 0 and not guard_state.get("triggered"):
+                for p in procs:
+                    hay = p.get("cmdline", "")
+                    if "nfs16" in hay.lower() or "activationui" in hay.lower():
+                        m = DBRV_RE.search(hay)
+                        if m and int(m.group(1)) > max_dbrv:
+                            dbrv_val = int(m.group(1))
+                            guard_state["triggered"] = True
+                            guard_state["dbrv"] = dbrv_val
+                            terminate_nfs_loop(procs, guard_file, dbrv_val, max_dbrv)
+                            break
+
             stop_event.wait(interval)
 
 
@@ -381,10 +437,16 @@ def main() -> int:
     env["PROTON_LOG_DIR"] = str(run_dir)
     env["PROTON_LOG"] = "1"
 
+    try:
+        max_dbrv = int(env.get("NFS2015_MAX_DBRV", "1"))
+    except ValueError:
+        max_dbrv = 1
+
     meta = {
         "timestamp_utc": ts,
         "profile": profile_name,
         "profile_description": profile["description"],
+        "max_dbrv_guard": max_dbrv,
         "command": cmd,
         "orig_fex_app_config": orig_fex_config,
         "effective_fex_app_config": new_fex_config,
@@ -393,10 +455,11 @@ def main() -> int:
     }
     (run_dir / "run-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
+    guard_state: dict[str, Any] = {"triggered": False, "dbrv": None}
     stop_event = threading.Event()
     monitor_thread = threading.Thread(
         target=monitor_loop,
-        args=(stop_event, run_dir / "proc-samples.jsonl"),
+        args=(stop_event, run_dir / "proc-samples.jsonl", guard_state, max_dbrv),
         daemon=True,
     )
     monitor_thread.start()
@@ -425,6 +488,8 @@ def main() -> int:
         result = {
             "exit_code": rc,
             "elapsed_seconds": elapsed,
+            "dbrv_guard_triggered": guard_state["triggered"],
+            "dbrv_guard_seen": guard_state["dbrv"],
             "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         try:

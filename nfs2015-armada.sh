@@ -27,10 +27,12 @@ while true; do
     echo "  5) Install Steam launch wrapper & hang monitor"
     echo "  6) Switch test profile (baseline / ea-cpuid / denuvo-smc / dbrv-diag)"
     echo "  7) Collect & triage logs (creates redacted .tar.gz bundle)"
-    echo "  8) Undo EA prefix fixes"
+    echo "  8) Back up EA login session & .dlf license (backup-ea)"
+    echo "  9) Restore EA login session & .dlf license (restore-ea)"
+    echo " 10) Undo EA prefix fixes"
     echo "  q) Quit"
     echo ""
-    read -r -p "Choose an option [1-8, q]: " choice
+    read -r -p "Choose an option [1-10, q]: " choice
     echo ""
     case "${choice}" in
         1) python3 "${DIAG_PY}" doctor || true ;;
@@ -47,7 +49,9 @@ while true; do
             fi
             ;;
         7) python3 "${DIAG_PY}" collect-logs || true ;;
-        8) python3 "${DIAG_PY}" fix-prefix --restore || true ;;
+        8) python3 "${DIAG_PY}" backup-ea || true ;;
+        9) python3 "${DIAG_PY}" restore-ea || true ;;
+        10) python3 "${DIAG_PY}" fix-prefix --restore || true ;;
         q|Q) exit 0 ;;
         *) echo "Invalid selection: ${choice}" ;;
     esac
