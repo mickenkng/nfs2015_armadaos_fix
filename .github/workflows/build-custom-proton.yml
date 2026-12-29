@@ -1,0 +1,172 @@
+name: Build Custom Armada Proton (NFS 2015)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub release tag (defaults to nfs2015-r<run_number>)"
+        required: false
+        default: ""
+  push:
+    branches:
+      - main
+    paths:
+      - "patches/**"
+      - ".github/workflows/build-custom-proton.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-custom-proton-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ARMADA_REPO: https://github.com/armada-os/armada.git
+  ARMADA_COMMIT: 681b46a142cd7ee9764d7cbc1bcd6e5ac3ca78bd
+  TOOL_DIR_NAME: armada-proton-nfs2015
+
+jobs:
+  build:
+    name: Build ARM64 Proton + FEX (NFS 2015 patches)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - name: Checkout nfs2015_armadaos_fix
+        uses: actions/checkout@v4
+
+      - name: Install container tools
+        run: |
+          set -euxo pipefail
+          need=""
+          command -v podman >/dev/null || need="$need podman"
+          command -v runc >/dev/null || need="$need runc"
+          [ -z "$need" ] || { sudo apt-get update && sudo apt-get install -y $need; }
+          mkdir -p ~/.config/containers
+          printf '[engine]\nruntime = "runc"\n' > ~/.config/containers/containers.conf
+
+      - name: Free disk space
+        run: |
+          set -euxo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
+          df -h /
+          [ "$(df --output=avail -BG / | tail -n1 | tr -dc 0-9)" -ge 32 ] || { echo "::error::Not enough free disk to build Proton."; exit 1; }
+
+      - name: Checkout pinned armada-os/armada
+        run: |
+          set -euxo pipefail
+          rm -rf armada-upstream
+          git init armada-upstream
+          git -C armada-upstream remote add origin "${ARMADA_REPO}"
+          git -C armada-upstream fetch --depth=1 origin "${ARMADA_COMMIT}"
+          git -C armada-upstream checkout FETCH_HEAD
+
+      - name: Stage NFS 2015 patches and configure side-by-side tool name
+        run: |
+          set -euxo pipefail
+          ap="armada-upstream/packages/armada-proton"
+          cp patches/FEX/*.patch "${ap}/patches/FEX/"
+          cp patches/wine/*.patch "${ap}/patches/wine/"
+
+          # Install side-by-side as armada-proton-nfs2015 so stock Armada Proton is untouched
+          python3 - "${ap}/build.sh" "${TOOL_DIR_NAME}" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          tool = sys.argv[2]
+          text = p.read_text(encoding="utf-8")
+          replacements = [
+              ('dist=/work/out/armada-proton', f'dist=/work/out/{tool}'),
+              ('BUILD_NAME := Armada Proton ${VERSION}', 'BUILD_NAME := Armada Proton NFS2015 ${VERSION}'),
+              ('INTERNAL_TOOL_NAME := armada-proton', f'INTERNAL_TOOL_NAME := {tool}'),
+              ('echo "${stamp} ${name}-armada-${VERSION}" >"${dist}/version"',
+               'echo "${stamp} ${name}-armada-nfs2015-${VERSION}" >"${dist}/version"'),
+          ]
+          for old, new in replacements:
+              assert old in text, f"Expected line not found in build.sh: {old}"
+              text = text.replace(old, new, 1)
+          p.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: armada-upstream/packages/armada-proton/.ccache
+          key: ccache-nfs2015-proton-${{ runner.arch }}-${{ env.ARMADA_COMMIT }}-${{ hashFiles('patches/**') }}
+          restore-keys: |
+            ccache-nfs2015-proton-${{ runner.arch }}-${{ env.ARMADA_COMMIT }}-
+            ccache-nfs2015-proton-${{ runner.arch }}-
+
+      - name: Build patched Armada Proton (ARM64)
+        run: |
+          set -euxo pipefail
+          (cd armada-upstream/packages && ./build-local.sh armada-proton)
+
+      - name: Save ccache
+        if: always() && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: armada-upstream/packages/armada-proton/.ccache
+          key: ccache-nfs2015-proton-${{ runner.arch }}-${{ env.ARMADA_COMMIT }}-${{ hashFiles('patches/**') }}
+
+      - name: Package release tarball
+        id: package
+        run: |
+          set -euxo pipefail
+          out="armada-upstream/packages/armada-proton/out"
+          version="$(. armada-upstream/packages/armada-proton/RELEASE.env && echo "${VERSION}")"
+          tag="${{ github.event.inputs.release_tag }}"
+          if [[ -z "${tag}" ]]; then
+            tag="nfs2015-r${{ github.run_number }}"
+          fi
+          mkdir -p dist
+          (
+            cd "${out}"
+            tar --owner=0 --group=0 --numeric-owner -cf - "${TOOL_DIR_NAME}" \
+              | gzip -9 > "${GITHUB_WORKSPACE}/dist/${TOOL_DIR_NAME}.tar.gz"
+          )
+          (
+            cd dist
+            sha256sum "${TOOL_DIR_NAME}.tar.gz" > "${TOOL_DIR_NAME}.tar.gz.sha256"
+          )
+          cp "${out}/release-notes.md" dist/release-notes.md
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          set -euxo pipefail
+          {
+            echo "## Armada Proton NFS2015 (${TAG})"
+            echo ""
+            echo "Built on top of Armada Proton \`${VERSION}\` (\`armada-os/armada@${ARMADA_COMMIT}\`) with additional ARM64EC patches for Need for Speed (2015):"
+            echo "- \`patches/FEX/0027-ARM64EC-Support-cross-thread-debug-register-callbacks.patch\`"
+            echo "- \`patches/wine/0030-ntdll-Support-cross-thread-ARM64EC-debug-registers.patch\`"
+            echo "- \`patches/wine/0031-ntdll-Bounds-check-RtlIsEcCode-bitmap-lookup.patch\`"
+            echo ""
+            echo "### Install on Armada OS"
+            echo '```bash'
+            echo 'git -C ~/nfs2015_armadaos_fix pull'
+            echo '~/nfs2015_armadaos_fix/nfs2015-armada.sh install-custom-proton'
+            echo '```'
+            echo ""
+            echo "<details><summary>Upstream build notes</summary>"
+            echo ""
+            cat dist/release-notes.md
+            echo ""
+            echo "</details>"
+          } > release-body.md
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/${TOOL_DIR_NAME}.tar.gz dist/${TOOL_DIR_NAME}.tar.gz.sha256 --clobber
+            gh release edit "${TAG}" --notes-file release-body.md --latest
+          else
+            gh release create "${TAG}" dist/${TOOL_DIR_NAME}.tar.gz dist/${TOOL_DIR_NAME}.tar.gz.sha256 \
+              --title "Armada Proton NFS2015 (${TAG})" \
+              --notes-file release-body.md \
+              --latest
+          fi

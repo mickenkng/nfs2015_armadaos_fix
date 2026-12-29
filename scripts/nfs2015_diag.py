@@ -23,6 +23,7 @@ from typing import Any
 
 APP_ID = "1262540"
 ARMADA_PROTON_API = "https://api.github.com/repos/armada-os/armada-proton/releases/latest"
+CUSTOM_PROTON_API = "https://api.github.com/repos/mickenkng/nfs2015_armadaos_fix/releases/latest"
 CONFIG_DIR = pathlib.Path.home() / ".config" / "nfs2015-armada-fix"
 CACHE_DIR = pathlib.Path.home() / ".cache" / "nfs2015-armada-fix"
 RUNS_DIR = CACHE_DIR / "runs"
@@ -343,7 +344,14 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_install_armada_proton(args: argparse.Namespace) -> int:
+def _install_proton_release(
+    api_url: str,
+    fallback_tar_url: str,
+    fallback_sha_url: str | None,
+    display_label: str,
+    default_dir_prefix: str,
+    dry_run: bool,
+) -> int:
     steam_roots = find_steam_roots()
     if not steam_roots:
         print("ERROR: Could not find Steam installation (~/.local/share/Steam).", file=sys.stderr)
@@ -351,15 +359,15 @@ def cmd_install_armada_proton(args: argparse.Namespace) -> int:
     compat_tools_dir = steam_roots[0] / "compatibilitytools.d"
     compat_tools_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Fetching latest Armada Proton release metadata from {ARMADA_PROTON_API} ...")
+    print(f"Fetching latest {display_label} release metadata from {api_url} ...")
     tag = "latest"
-    name = "Armada Proton (latest)"
-    tar_url = "https://github.com/armada-os/armada-proton/releases/latest/download/armada-proton.tar.gz"
-    sha_url: str | None = "https://github.com/armada-os/armada-proton/releases/latest/download/armada-proton.tar.gz.sha256"
+    name = f"{display_label} (latest)"
+    tar_url = fallback_tar_url
+    sha_url: str | None = fallback_sha_url
 
     try:
         req = urllib.request.Request(
-            ARMADA_PROTON_API,
+            api_url,
             headers={"User-Agent": "nfs2015-armadaos-fix/1.0", "Accept": "application/vnd.github+json"},
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -381,18 +389,18 @@ def cmd_install_armada_proton(args: argparse.Namespace) -> int:
         print(f"Note: GitHub API unavailable ({exc}); falling back to direct latest release URL.")
 
     print(f"Using release: {name} ({tag})")
-    if args.dry_run:
+    if dry_run:
         print(f"[dry-run] Would download {tar_url} into {compat_tools_dir}")
         return 0
 
     with tempfile.TemporaryDirectory(prefix="armada-proton-") as tmp:
         tmp_path = pathlib.Path(tmp)
-        tar_path = tmp_path / "armada-proton.tar.gz"
+        tar_path = tmp_path / "proton.tar.gz"
         print(f"Downloading {tar_url} ...")
         urllib.request.urlretrieve(tar_url, tar_path)
 
         if sha_url:
-            sha_path = tmp_path / "armada-proton.tar.gz.sha256"
+            sha_path = tmp_path / "proton.tar.gz.sha256"
             print("Verifying SHA-256 checksum ...")
             urllib.request.urlretrieve(sha_url, sha_path)
             expected = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
@@ -410,7 +418,6 @@ def cmd_install_armada_proton(args: argparse.Namespace) -> int:
         extract_dir.mkdir()
         print("Extracting archive ...")
         with tarfile.open(tar_path, "r:gz") as tf:
-            # Safe extraction: reject absolute paths or '..' traversal
             for member in tf.getmembers():
                 member_path = pathlib.Path(member.name)
                 if member_path.is_absolute() or ".." in member_path.parts:
@@ -423,7 +430,7 @@ def cmd_install_armada_proton(args: argparse.Namespace) -> int:
             dst_name = src_tool.name
         elif (extract_dir / "proton").is_file():
             src_tool = extract_dir
-            dst_name = f"Armada-Proton-{tag}"
+            dst_name = f"{default_dir_prefix}-{tag}"
         else:
             print("ERROR: Unexpected archive layout — could not locate 'proton' script.", file=sys.stderr)
             return 1
@@ -444,12 +451,34 @@ def cmd_install_armada_proton(args: argparse.Namespace) -> int:
             shutil.move(str(src_tool), str(dst_tool))
 
     print("")
-    print(f"Installed Armada Proton ({tag}) to: {dst_tool}")
+    print(f"Installed {display_label} ({tag}) to: {dst_tool}")
     print("Next steps:")
     print("  1. Restart Steam (or switch back to Gaming Mode).")
     print("  2. Open Need for Speed (2015) -> Properties -> Compatibility.")
-    print("  3. Check 'Force the use of a specific Steam Play compatibility tool' and pick Armada Proton.")
+    print(f"  3. Check 'Force the use of a specific Steam Play compatibility tool' and pick {display_label}.")
     return 0
+
+
+def cmd_install_armada_proton(args: argparse.Namespace) -> int:
+    return _install_proton_release(
+        api_url=ARMADA_PROTON_API,
+        fallback_tar_url="https://github.com/armada-os/armada-proton/releases/latest/download/armada-proton.tar.gz",
+        fallback_sha_url="https://github.com/armada-os/armada-proton/releases/latest/download/armada-proton.tar.gz.sha256",
+        display_label="Armada Proton",
+        default_dir_prefix="Armada-Proton",
+        dry_run=args.dry_run,
+    )
+
+
+def cmd_install_custom_proton(args: argparse.Namespace) -> int:
+    return _install_proton_release(
+        api_url=CUSTOM_PROTON_API,
+        fallback_tar_url="https://github.com/mickenkng/nfs2015_armadaos_fix/releases/latest/download/armada-proton-nfs2015.tar.gz",
+        fallback_sha_url="https://github.com/mickenkng/nfs2015_armadaos_fix/releases/latest/download/armada-proton-nfs2015.tar.gz.sha256",
+        display_label="Armada Proton NFS2015",
+        default_dir_prefix="armada-proton-nfs2015",
+        dry_run=args.dry_run,
+    )
 
 
 def cmd_fix_prefix(args: argparse.Namespace) -> int:
@@ -747,17 +776,18 @@ def copy_bounded_redacted(src: pathlib.Path, dst: pathlib.Path, head_lines: int 
 
 
 def extract_nfs_events(src: pathlib.Path, dst: pathlib.Path, max_lines: int = 15000) -> int:
-    """Extract all NFS16/ActivationUI, process, thread, and SEH events across the entire log."""
+    """Extract all NFS16/ActivationUI, process, debug-register, and SEH events across the entire log."""
     noise_re = re.compile(
         r"(GetEnvironmentVariableW|ExpandEnvironmentStringsW|RtlGetExtendedContextLength2|"
         r"netprofm:list_manager_GetConnectivity|register_module_exception_directory|"
-        r"trace:loaddll:build_module|NtQueryInformationProcess \(0xffffffffffffffff,0x00000003,)"
+        r"trace:loaddll:build_module|NtQueryInformationProcess \(0xffffffffffffffff,0x00000003,|"
+        r"EXCEPTION_WINE_NAME_THREAD)"
     )
-    event_re = re.compile(
+    # Global events kept even for non-NFS16 TIDs (strictly excludes noisy RtlUnwindEx from EADesktop)
+    global_event_re = re.compile(
         r"(NFS16|dbrv|ActivationUI|NtCreateUserProcess|CreateProcessInternalW|NtTerminateProcess|"
-        r"SetEnvironmentVariable|dispatch_exception|call_vectored_handlers|call_seh_handlers|"
-        r"RtlUnwind|RtlRestoreContext|RtlLocateExtendedFeature|SetContext|GetContext|"
-        r"SINGLE_STEP|80000004|ffffff|debug_buffer|RtlIsEcCode|err:|DXVK|Vulkan|Game fix|FEX)",
+        r"SetEnvironmentVariable|set DR |get DR |SINGLE_STEP|cross-process ARM64EC debug|"
+        r"80000004|debug_buffer|RtlIsEcCode|err:seh|err:ntdll|Game fix)",
         re.IGNORECASE,
     )
     tid_spawn_re = re.compile(r"NtCreateUserProcess.*(?:NFS16|ActivationUI).*?\btid\s+([0-9a-f]{4})\b", re.IGNORECASE)
@@ -775,7 +805,7 @@ def extract_nfs_events(src: pathlib.Path, dst: pathlib.Path, max_lines: int = 15
                 nfs_tids.add(m2.group(1).lower())
 
     out_lines: list[str] = [
-        f"# Filtered NFS16/ActivationUI & SEH/process timeline extracted from {src.name}\n",
+        f"# Filtered NFS16/ActivationUI & DR/process timeline extracted from {src.name}\n",
         f"# Discovered NFS16/ActivationUI main TIDs: {', '.join(sorted(nfs_tids)) or '(none)'}\n\n",
     ]
     kept = 0
@@ -785,7 +815,7 @@ def extract_nfs_events(src: pathlib.Path, dst: pathlib.Path, max_lines: int = 15
                 continue
             tm = line_tid_re.match(line)
             tid_match = bool(tm and tm.group(1).lower() in nfs_tids)
-            if tid_match or event_re.search(line):
+            if tid_match or global_event_re.search(line):
                 out_lines.append(f"L{lineno}: {redact_text(line)}")
                 kept += 1
                 if kept >= max_lines:
@@ -873,6 +903,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="Inspect Armada OS, Proton versions, NFS 2015 files, and EA prefix health.")
 
+    p_cp = sub.add_parser(
+        "install-custom-proton",
+        help="Download and install patched Armada Proton NFS2015 (cross-thread DR + RtlIsEcCode fixes) for Steam.",
+    )
+    p_cp.add_argument("--dry-run", action="store_true", help="Check latest release URL without downloading.")
+
     p_ap = sub.add_parser("install-armada-proton", help="Download and install latest official Armada Proton for Steam.")
     p_ap.add_argument("--dry-run", action="store_true", help="Check latest release URL without downloading.")
 
@@ -898,6 +934,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     dispatch = {
         "doctor": cmd_doctor,
+        "install-custom-proton": cmd_install_custom_proton,
         "install-armada-proton": cmd_install_armada_proton,
         "fix-prefix": cmd_fix_prefix,
         "install-wrapper": cmd_install_wrapper,

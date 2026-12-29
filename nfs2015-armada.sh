@@ -21,22 +21,24 @@ while true; do
     echo "  Need for Speed (2015) — Armada OS Fix & Diagnostics Tool"
     echo "============================================================"
     echo "  1) Run Doctor (inspect OS, Proton, NFS 2015 & EA prefix)"
-    echo "  2) Install latest official Armada Proton (recommended)"
-    echo "  3) Fix EA Desktop prefix (stub link + disable IGO overlay)"
-    echo "  4) Install Steam launch wrapper & hang monitor"
-    echo "  5) Switch test profile (baseline / ea-cpuid / denuvo-smc / safe)"
-    echo "  6) Collect & triage logs (creates redacted .tar.gz bundle)"
-    echo "  7) Undo EA prefix fixes"
+    echo "  2) Install patched Armada Proton NFS2015 (cross-thread DR + Denuvo fix)"
+    echo "  3) Install latest official Armada Proton"
+    echo "  4) Fix EA Desktop prefix (stub link + disable IGO overlay)"
+    echo "  5) Install Steam launch wrapper & hang monitor"
+    echo "  6) Switch test profile (baseline / ea-cpuid / denuvo-smc / dbrv-diag)"
+    echo "  7) Collect & triage logs (creates redacted .tar.gz bundle)"
+    echo "  8) Undo EA prefix fixes"
     echo "  q) Quit"
     echo ""
-    read -r -p "Choose an option [1-7, q]: " choice
+    read -r -p "Choose an option [1-8, q]: " choice
     echo ""
     case "${choice}" in
         1) python3 "${DIAG_PY}" doctor || true ;;
-        2) python3 "${DIAG_PY}" install-armada-proton || true ;;
-        3) python3 "${DIAG_PY}" fix-prefix || true ;;
-        4) python3 "${DIAG_PY}" install-wrapper || true ;;
-        5)
+        2) python3 "${DIAG_PY}" install-custom-proton || true ;;
+        3) python3 "${DIAG_PY}" install-armada-proton || true ;;
+        4) python3 "${DIAG_PY}" fix-prefix || true ;;
+        5) python3 "${DIAG_PY}" install-wrapper || true ;;
+        6)
             python3 "${DIAG_PY}" set-profile || true
             echo ""
             read -r -p "Enter profile name (or press Enter to keep current): " pname
@@ -44,8 +46,8 @@ while true; do
                 python3 "${DIAG_PY}" set-profile "${pname}" || true
             fi
             ;;
-        6) python3 "${DIAG_PY}" collect-logs || true ;;
-        7) python3 "${DIAG_PY}" fix-prefix --restore || true ;;
+        7) python3 "${DIAG_PY}" collect-logs || true ;;
+        8) python3 "${DIAG_PY}" fix-prefix --restore || true ;;
         q|Q) exit 0 ;;
         *) echo "Invalid selection: ${choice}" ;;
     esac

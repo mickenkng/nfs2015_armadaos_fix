@@ -1,0 +1,25 @@
+From 51e17b6b293da229acf11b2d3189de21dedb6bdb Mon Sep 17 00:00:00 2001
+From: nfs2015-armadaos-fix <noreply@local>
+Date: Tue, 29 Dec 2026 10:10:42 +0000
+Subject: [PATCH] ntdll: Bounds-check RtlIsEcCode bitmap lookup.
+
+Avoid out-of-bounds reads past EcCodeBitMap when unwinding corrupted or non-canonical Denuvo stack frames.
+---
+ dlls/ntdll/signal_arm64ec.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 459c20d..89bc6a2 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -1606,6 +1606,7 @@ BOOLEAN WINAPI RtlIsEcCode( ULONG_PTR ptr )
+ {
+     const UINT64 *map = (const UINT64 *)NtCurrentTeb()->Peb->EcCodeBitMap;
+     ULONG_PTR page = ptr / page_size;
++    if (!map || (ptr >> 47)) return FALSE;
+     return (map[page / 64] >> (page & 63)) & 1;
+ }
+ 
+-- 
+2.56.1
+

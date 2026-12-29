@@ -1,0 +1,201 @@
+From 35b114ea21adf25a4859379ccd08c61c9233dd93 Mon Sep 17 00:00:00 2001
+From: nfs2015-armadaos-fix <noreply@local>
+Date: Tue, 29 Dec 2026 10:10:31 +0000
+Subject: [PATCH] ARM64EC: Support cross-thread debug register callbacks
+
+Add BTCpu64SetThreadDebugRegisters and BTCpu64GetThreadDebugRegisters so another thread in the same process can arm or query x64 hardware breakpoints (used by EA/Denuvo /dbrv verification).
+---
+ FEXCore/Source/Interface/Context/Context.h |  3 +-
+ FEXCore/Source/Interface/Core/Core.cpp     |  5 +-
+ FEXCore/include/FEXCore/Core/Context.h     |  4 +-
+ Source/Windows/ARM64EC/BTInterface.h       |  2 +
+ Source/Windows/ARM64EC/Module.cpp          | 89 ++++++++++++++++++++++
+ Source/Windows/ARM64EC/libarm64ecfex.def   |  2 +
+ 6 files changed, 100 insertions(+), 5 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 25d35d1..16a5600 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -224,7 +224,8 @@ public:
+ 
+   void OnCodeBufferAllocated(const std::shared_ptr<CPU::CodeBuffer>&) override;
+   void ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, bool NewCodeBuffer = true) override;
+-  void SetDebugRegisters(FEXCore::Core::InternalThreadState* Thread, const uint64_t (&Dr)[4], uint64_t Dr6, uint64_t Dr7) override;
++  void SetDebugRegisters(FEXCore::Core::InternalThreadState* Thread, const uint64_t (&Dr)[4], uint64_t Dr6, uint64_t Dr7,
++                         FEXCore::Core::InternalThreadState* Caller = nullptr) override;
+   void ApplyResumeFlag(FEXCore::Core::InternalThreadState* Thread) override;
+   void InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) override;
+   void InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override;
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index ff0f4a8..74bf96e 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -506,7 +506,8 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo
+   Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
+ }
+ 
+-void ContextImpl::SetDebugRegisters(FEXCore::Core::InternalThreadState* Thread, const uint64_t (&Dr)[4], uint64_t Dr6, uint64_t Dr7) {
++void ContextImpl::SetDebugRegisters(FEXCore::Core::InternalThreadState* Thread, const uint64_t (&Dr)[4], uint64_t Dr6, uint64_t Dr7,
++                                    FEXCore::Core::InternalThreadState* Caller) {
+   using CodeKind = CPU::CPUBackend::CodeKind;
+   auto& State = Thread->CurrentFrame->State;
+   auto& DataBP = Thread->CurrentFrame->DataBreakpoints;
+@@ -543,7 +544,7 @@ void ContextImpl::SetDebugRegisters(FEXCore::Core::InternalThreadState* Thread,
+     Kind = CodeKind::Private;
+   }
+   if (Kind != CodeKind::Shared || Thread->CPUBackend->UsesPrivateCodeBuffers()) {
+-    auto lk = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
++    auto lk = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Caller ? Caller : Thread);
+     bool Changed = false;
+ 
+     for (size_t i = 0; i < Core::CPUState::NUM_DEBUG_ADDRESSES; ++i) {
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index 19038af..0c3105a 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -190,8 +190,8 @@ public:
+   FEX_DEFAULT_VISIBILITY virtual void MarkMonoBackpatcherBlock(uint64_t BlockEntry) = 0;
+ 
+   // The calling thread must leave JIT code before switching buffers.
+-  FEX_DEFAULT_VISIBILITY virtual void
+-  SetDebugRegisters(FEXCore::Core::InternalThreadState* Thread, const uint64_t (&Dr)[4], uint64_t Dr6, uint64_t Dr7) = 0;
++  FEX_DEFAULT_VISIBILITY virtual void SetDebugRegisters(FEXCore::Core::InternalThreadState* Thread, const uint64_t (&Dr)[4], uint64_t Dr6,
++                                                        uint64_t Dr7, FEXCore::Core::InternalThreadState* Caller = nullptr) = 0;
+   FEX_DEFAULT_VISIBILITY virtual void ApplyResumeFlag(FEXCore::Core::InternalThreadState* Thread) = 0;
+ private:
+ };
+diff --git a/Source/Windows/ARM64EC/BTInterface.h b/Source/Windows/ARM64EC/BTInterface.h
+index 513c173..c7d0dbe 100644
+--- a/Source/Windows/ARM64EC/BTInterface.h
++++ b/Source/Windows/ARM64EC/BTInterface.h
+@@ -23,6 +23,8 @@ void STDMETHODCALLTYPE BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_
+ void STDMETHODCALLTYPE BTCpu64NotifyMemoryWrite(void* Address, SIZE_T Size, BOOL After, NTSTATUS Status);
+ BOOLEAN STDMETHODCALLTYPE BTCpu64SetDebugRegisters(const CONTEXT* Context);
+ BOOLEAN STDMETHODCALLTYPE BTCpu64GetDebugRegisters(CONTEXT* Context);
++BOOLEAN STDMETHODCALLTYPE BTCpu64SetThreadDebugRegisters(DWORD Tid, const CONTEXT* Context);
++BOOLEAN STDMETHODCALLTYPE BTCpu64GetThreadDebugRegisters(DWORD Tid, CONTEXT* Context);
+ BOOLEAN STDMETHODCALLTYPE BTCpu64IsProcessorFeaturePresent(UINT Feature);
+ void STDMETHODCALLTYPE UpdateProcessorInformation(SYSTEM_CPU_INFORMATION* Info);
+ }
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 5675cf2..59ecb6d 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1116,6 +1116,95 @@ BOOLEAN BTCpu64GetDebugRegisters(CONTEXT* Context) {
+   return TRUE;
+ }
+ 
++BOOLEAN BTCpu64SetThreadDebugRegisters(DWORD Tid, const CONTEXT* Context) {
++  if (!DebugRegisters || !Context) {
++    return FALSE;
++  }
++  if (!Tid || Tid == GetCurrentThreadId()) {
++    return BTCpu64SetDebugRegisters(Context);
++  }
++
++  auto* Caller = GetCPUArea().ThreadState();
++  if (!Caller) {
++    return FALSE;
++  }
++
++  FEX::Windows::ScopedHandle TargetHandle;
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    auto It = Threads.find(Tid);
++    if (It == Threads.end()) {
++      return FALSE;
++    }
++    TargetHandle = FEX::Windows::DupHandle(*GetFrontendThreadData(It->second)->ThreadHandle,
++                                           THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT);
++  }
++
++  if (!*TargetHandle) {
++    return FALSE;
++  }
++
++  // Suspend outside ThreadCreationMutex so the target can finish any syscall callback without deadlocking.
++  ULONG SuspendCount {};
++  if (!NT_SUCCESS(RtlWow64SuspendThread(*TargetHandle, &SuspendCount))) {
++    return FALSE;
++  }
++
++  // Wait until the target thread has actually entered the suspended state.
++  CONTEXT TmpContext {};
++  TmpContext.ContextFlags = CONTEXT_CONTROL;
++  NtGetContextThread(*TargetHandle, &TmpContext);
++
++  BOOLEAN Result = FALSE;
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    auto It = Threads.find(Tid);
++    if (It != Threads.end()) {
++      auto* Target = It->second;
++      if ((Context->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS) {
++        const uint64_t Dr[] = {Context->Dr0, Context->Dr1, Context->Dr2, Context->Dr3};
++        CTX->SetDebugRegisters(Target, Dr, Context->Dr6, Context->Dr7, Caller);
++      }
++      if ((Context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL) {
++        GetFrontendThreadData(Target)->ResumeFlag = Context->EFlags & (1U << FEXCore::X86State::RFLAG_RF_LOC);
++      }
++      Result = TRUE;
++    }
++  }
++
++  NtResumeThread(*TargetHandle, nullptr);
++  return Result;
++}
++
++BOOLEAN BTCpu64GetThreadDebugRegisters(DWORD Tid, CONTEXT* Context) {
++  if (!DebugRegisters || !Context) {
++    return FALSE;
++  }
++  if (!Tid || Tid == GetCurrentThreadId()) {
++    return BTCpu64GetDebugRegisters(Context);
++  }
++
++  std::scoped_lock Lock(ThreadCreationMutex);
++  auto It = Threads.find(Tid);
++  if (It == Threads.end()) {
++    return FALSE;
++  }
++
++  auto* Target = It->second;
++  const auto& State = Target->CurrentFrame->State;
++  Context->Dr0 = State.Dr[0];
++  Context->Dr1 = State.Dr[1];
++  Context->Dr2 = State.Dr[2];
++  Context->Dr3 = State.Dr[3];
++  Context->Dr6 = State.Dr6;
++  Context->Dr7 = State.Dr7;
++  if ((Context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL &&
++      (State.flags[FEXCore::X86State::RFLAG_RF_LOC] || GetFrontendThreadData(Target)->ResumeFlag)) {
++    Context->EFlags |= 1U << FEXCore::X86State::RFLAG_RF_LOC;
++  }
++  return TRUE;
++}
++
+ void BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After, NTSTATUS Status) {
+   auto* ThreadState = GetCPUArea().ThreadState();
+   if (!Size || !InvalidationTracker || !ThreadState) {
+diff --git a/Source/Windows/ARM64EC/libarm64ecfex.def b/Source/Windows/ARM64EC/libarm64ecfex.def
+index ce680f7..b766eea 100644
+--- a/Source/Windows/ARM64EC/libarm64ecfex.def
++++ b/Source/Windows/ARM64EC/libarm64ecfex.def
+@@ -3,11 +3,13 @@ LIBRARY libarm64ecfex.dll
+ EXPORTS
+   BTCpu64FlushInstructionCache
+   BTCpu64GetDebugRegisters
++  BTCpu64GetThreadDebugRegisters
+   BTCpu64IsProcessorFeaturePresent
+   BTCpu64NotifyMemoryDirty
+   BTCpu64NotifyMemoryWrite
+   BTCpu64NotifyReadFile
+   BTCpu64SetDebugRegisters
++  BTCpu64SetThreadDebugRegisters
+   DispatchJump DATA
+   RetToEntryThunk DATA
+   ExitToX64 DATA
+-- 
+2.56.1
+

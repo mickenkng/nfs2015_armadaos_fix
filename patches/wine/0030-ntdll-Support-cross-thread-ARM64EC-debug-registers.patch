@@ -1,0 +1,201 @@
+From 06cb8406398f7407eca5efaa5c07c153fbce67d9 Mon Sep 17 00:00:00 2001
+From: nfs2015-armadaos-fix <noreply@local>
+Date: Tue, 29 Dec 2026 10:10:31 +0000
+Subject: [PATCH] ntdll: Support cross-thread ARM64EC debug registers.
+
+Forward NtSetContextThread and NtGetContextThread debug register operations on handles to other threads in the same process via BTCpu64SetThreadDebugRegisters / BTCpu64GetThreadDebugRegisters, and log debug register ops and STATUS_SINGLE_STEP under +seh.
+---
+ dlls/ntdll/signal_arm64ec.c | 105 ++++++++++++++++++++++++++++--------
+ 1 file changed, 84 insertions(+), 21 deletions(-)
+
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index b425ab4..459c20d 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -51,11 +51,13 @@ C_ASSERT( sizeof(struct xcontext) == 0x670 );
+ /* xtajit64.dll functions */
+ static void     (WINAPI *pBTCpu64FlushInstructionCache)(const void*,SIZE_T);
+ static BOOLEAN  (WINAPI *pBTCpu64GetDebugRegisters)(CONTEXT*);
++static BOOLEAN  (WINAPI *pBTCpu64GetThreadDebugRegisters)(DWORD,CONTEXT*);
+ static BOOLEAN  (WINAPI *pBTCpu64IsProcessorFeaturePresent)(UINT);
+ static void     (WINAPI *pBTCpu64NotifyMemoryDirty)(void*,SIZE_T);
+ static void     (WINAPI *pBTCpu64NotifyMemoryWrite)(void*,SIZE_T,BOOL,NTSTATUS);
+ static void     (WINAPI *pBTCpu64NotifyReadFile)(HANDLE,void*,SIZE_T,BOOL,NTSTATUS);
+ static BOOLEAN  (WINAPI *pBTCpu64SetDebugRegisters)(const CONTEXT*);
++static BOOLEAN  (WINAPI *pBTCpu64SetThreadDebugRegisters)(DWORD,const CONTEXT*);
+ static void     (WINAPI *pBeginSimulation)(void);
+ static void     (WINAPI *pFlushInstructionCacheHeavy)(const void*,SIZE_T);
+ static NTSTATUS (WINAPI *pNotifyMapViewOfSection)(void*,void*,void*,SIZE_T,ULONG,ULONG);
+@@ -214,11 +216,13 @@ NTSTATUS arm64ec_process_init( HMODULE module )
+                                       RtlFindExportedRoutineByName( module, #name ), metadata )
+     GET_PTR( BTCpu64FlushInstructionCache );
+     GET_PTR( BTCpu64GetDebugRegisters );
++    GET_PTR( BTCpu64GetThreadDebugRegisters );
+     GET_PTR( BTCpu64IsProcessorFeaturePresent );
+     GET_PTR( BTCpu64NotifyMemoryDirty );
+     GET_PTR( BTCpu64NotifyMemoryWrite );
+     GET_PTR( BTCpu64NotifyReadFile );
+     GET_PTR( BTCpu64SetDebugRegisters );
++    GET_PTR( BTCpu64SetThreadDebugRegisters );
+     GET_PTR( BeginSimulation );
+     GET_PTR( FlushInstructionCacheHeavy );
+     GET_PTR( NotifyMapViewOfSection );
+@@ -676,26 +680,82 @@ NTSTATUS SYSCALL_API NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE
+     return status;
+ }
+ 
+-static BOOL wants_debug_registers( HANDLE handle, ULONG flags )
++static BOOL resolve_debug_register_target( HANDLE handle, DWORD *tid_out, BOOL *is_self )
+ {
+-    if ((flags & CONTEXT_AMD64_DEBUG_REGISTERS) != CONTEXT_AMD64_DEBUG_REGISTERS) return FALSE;
+-    if (!pBTCpu64SetDebugRegisters || !pBTCpu64GetDebugRegisters) return FALSE;
+-    return RtlIsCurrentThread( handle );
++    THREAD_BASIC_INFORMATION tbi;
++
++    if (RtlIsCurrentThread( handle ))
++    {
++        *is_self = TRUE;
++        *tid_out = (DWORD)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread;
++        return TRUE;
++    }
++    *is_self = FALSE;
++    if (!pBTCpu64SetThreadDebugRegisters || !pBTCpu64GetThreadDebugRegisters) return FALSE;
++    if (syscall_NtQueryInformationThread( handle, ThreadBasicInformation, &tbi, sizeof(tbi), NULL ))
++        return FALSE;
++    if (tbi.ClientId.UniqueProcess != NtCurrentTeb()->ClientId.UniqueProcess) return FALSE;
++    *tid_out = (DWORD)(ULONG_PTR)tbi.ClientId.UniqueThread;
++    return TRUE;
++}
++
++static BOOL wants_debug_register_flags( ULONG flags )
++{
++    return (flags & CONTEXT_AMD64_DEBUG_REGISTERS) == CONTEXT_AMD64_DEBUG_REGISTERS;
++}
++
++static BOOL wants_context_flags( const CONTEXT *context )
++{
++    if (wants_debug_register_flags( context->ContextFlags )) return TRUE;
++    return (context->ContextFlags & CONTEXT_AMD64_CONTROL) == CONTEXT_AMD64_CONTROL &&
++           (context->EFlags & 0x10000);
+ }
+ 
+-static BOOL wants_context_callback( HANDLE handle, const CONTEXT *context )
++static BOOL set_debug_registers( HANDLE handle, const CONTEXT *context )
+ {
+-    if (wants_debug_registers( handle, context->ContextFlags )) return TRUE;
+-    return pBTCpu64SetDebugRegisters &&
+-           (context->ContextFlags & CONTEXT_AMD64_CONTROL) == CONTEXT_AMD64_CONTROL &&
+-           (context->EFlags & 0x10000) && RtlIsCurrentThread( handle );
++    DWORD tid = 0;
++    BOOL is_self = FALSE;
++    BOOLEAN ok = FALSE;
++
++    if (!pBTCpu64SetDebugRegisters) return FALSE;
++    if (!resolve_debug_register_target( handle, &tid, &is_self ))
++    {
++        if (wants_debug_register_flags( context->ContextFlags ))
++            FIXME( "cross-process ARM64EC debug registers unsupported (handle=%p flags=%#lx dr7=%I64x)\n",
++                   handle, context->ContextFlags, context->Dr7 );
++        return FALSE;
++    }
++    if (!enter_syscall_callback()) return FALSE;
++    if (is_self) ok = pBTCpu64SetDebugRegisters( context );
++    else ok = pBTCpu64SetThreadDebugRegisters( tid, context );
++    leave_syscall_callback();
++    if (wants_debug_register_flags( context->ContextFlags ))
++        TRACE( "set DR handle=%p tid=%lu self=%d ok=%d flags=%#lx dr=%I64x,%I64x,%I64x,%I64x dr6=%I64x dr7=%I64x\n",
++               handle, tid, is_self, ok, context->ContextFlags,
++               context->Dr0, context->Dr1, context->Dr2, context->Dr3, context->Dr6, context->Dr7 );
++    return ok;
+ }
+ 
+-static void set_debug_registers( const CONTEXT *context )
++static BOOL get_debug_registers( HANDLE handle, CONTEXT *context )
+ {
+-    if (!enter_syscall_callback()) return;
+-    pBTCpu64SetDebugRegisters( context );
++    DWORD tid = 0;
++    BOOL is_self = FALSE;
++    BOOLEAN ok = FALSE;
++
++    if (!pBTCpu64GetDebugRegisters) return FALSE;
++    if (!resolve_debug_register_target( handle, &tid, &is_self ))
++    {
++        FIXME( "cross-process ARM64EC debug register read unsupported (handle=%p)\n", handle );
++        return FALSE;
++    }
++    if (!enter_syscall_callback()) return FALSE;
++    if (is_self) ok = pBTCpu64GetDebugRegisters( context );
++    else ok = pBTCpu64GetThreadDebugRegisters( tid, context );
+     leave_syscall_callback();
++    TRACE( "get DR handle=%p tid=%lu self=%d ok=%d dr=%I64x,%I64x,%I64x,%I64x dr6=%I64x dr7=%I64x\n",
++           handle, tid, is_self, ok,
++           context->Dr0, context->Dr1, context->Dr2, context->Dr3, context->Dr6, context->Dr7 );
++    return ok;
+ }
+ 
+ NTSTATUS SYSCALL_API NtContinue( CONTEXT *context, BOOLEAN alertable )
+@@ -704,7 +764,7 @@ NTSTATUS SYSCALL_API NtContinue( CONTEXT *context, BOOLEAN alertable )
+     NTSTATUS status;
+ 
+     if ((status = context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context ))) return status;
+-    if (wants_context_callback( GetCurrentThread(), context )) set_debug_registers( context );
++    if (wants_context_flags( context )) set_debug_registers( GetCurrentThread(), context );
+     return syscall_NtContinue( &arm_ctx, alertable );
+ }
+ 
+@@ -714,7 +774,7 @@ NTSTATUS SYSCALL_API NtContinueEx( CONTEXT *context, KCONTINUE_ARGUMENT *args )
+     NTSTATUS status;
+ 
+     if ((status = context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context ))) return status;
+-    if (wants_context_callback( GetCurrentThread(), context )) set_debug_registers( context );
++    if (wants_context_flags( context )) set_debug_registers( GetCurrentThread(), context );
+     return syscall_NtContinueEx( &arm_ctx, args );
+ }
+ 
+@@ -784,11 +844,8 @@ NTSTATUS SYSCALL_API NtGetContextThread( HANDLE handle, CONTEXT *context )
+     context_arm_to_x64( (ARM64EC_NT_CONTEXT *)context, &arm_ctx,
+                         ctx_flags_arm_to_x64( arm_ctx.ContextFlags ) | (context->ContextFlags & CONTEXT_AMD64_XSTATE));
+ 
+-    if (wants_debug_registers( handle, flags ) && enter_syscall_callback())
+-    {
+-        if (pBTCpu64GetDebugRegisters( context )) context->ContextFlags |= CONTEXT_AMD64_DEBUG_REGISTERS;
+-        leave_syscall_callback();
+-    }
++    if (wants_debug_register_flags( flags ) && get_debug_registers( handle, context ))
++        context->ContextFlags |= CONTEXT_AMD64_DEBUG_REGISTERS;
+     return status;
+ }
+ 
+@@ -923,13 +980,13 @@ NTSTATUS SYSCALL_API NtSetContextThread( HANDLE handle, const CONTEXT *context )
+     if ((status = context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context ))) return status;
+ 
+     /* NtSetContextThread can transfer control without returning. */
+-    if (wants_context_callback( handle, context ))
++    if (wants_context_flags( context ))
+     {
+         ARM64_NT_CONTEXT check = { .ContextFlags = CONTEXT_ARM64 };
+ 
+         if (handle != GetCurrentThread() && (status = syscall_NtSetContextThread( handle, &check )))
+             return status;
+-        set_debug_registers( context );
++        set_debug_registers( handle, context );
+     }
+     return syscall_NtSetContextThread( handle, &arm_ctx );
+ }
+@@ -1448,6 +1505,12 @@ static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD
+             context->c.AMD64_Context.ContextFlags |= CONTEXT_AMD64_DEBUG_REGISTERS;
+         leave_syscall_callback();
+     }
++    if (rec->ExceptionCode == STATUS_SINGLE_STEP)
++        TRACE( "SINGLE_STEP addr=%p rip=%I64x dr=%I64x,%I64x,%I64x,%I64x dr6=%I64x dr7=%I64x\n",
++               rec->ExceptionAddress, context->c.AMD64_Context.Rip,
++               context->c.AMD64_Context.Dr0, context->c.AMD64_Context.Dr1,
++               context->c.AMD64_Context.Dr2, context->c.AMD64_Context.Dr3,
++               context->c.AMD64_Context.Dr6, context->c.AMD64_Context.Dr7 );
+     /* call x64 dispatcher if the thunk or the function pointer was modified */
+     if (pWow64PrepareForException || memcmp( KiUserExceptionDispatcher_thunk, KiUserExceptionDispatcher_orig,
+                                              sizeof(KiUserExceptionDispatcher_orig) ))
+-- 
+2.56.1
+

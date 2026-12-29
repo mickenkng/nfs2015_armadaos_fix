@@ -26,16 +26,20 @@ Running `./nfs2015-armada.sh` with no arguments opens an interactive menu.
 
 ---
 
-## Step-by-Step Guide (Phase 1)
+## Step-by-Step Guide
 
-### 1. Switch from CachyOS/GE-Proton to Official Armada Proton
-Latest **Armada Proton** ships 26 custom FEX patches and 29 Wine ARM64EC patches specifically for Armada OS (including EA overlay hybrid export redirects, x64 debug registers, RWX syscall writes, and Denuvo inline syscall fixes).
+### 1. Install the Patched Armada Proton NFS2015 Build
+This repo builds a custom side-by-side compatibility tool (**Armada Proton NFS2015**) on top of official Armada Proton via GitHub Actions ARM64, adding:
+- **Cross-thread ARM64EC x64 debug registers** (`patches/FEX/0027` + `patches/wine/0030`) so EA/Denuvo's watcher thread can arm and query `Dr0–Dr7` on `NFS16.exe`'s main thread instead of looping `/dbrv=1..5`.
+- **`RtlIsEcCode` bitmap bounds check** (`patches/wine/0031`) to prevent Denuvo exception-unwinder crashes.
+
+Install it into Steam in one command (does not overwrite official Armada Proton):
 
 ```bash
-./nfs2015-armada.sh install-armada-proton
+./nfs2015-armada.sh install-custom-proton
 ```
 
-Then restart Steam (or return to Gaming Mode) -> **Need for Speed** -> **Properties** -> **Compatibility** -> check **Force the use of a specific Steam Play compatibility tool** -> select **Armada Proton**.
+Then restart Steam (or return to Gaming Mode) -> **Need for Speed** -> **Properties** -> **Compatibility** -> check **Force the use of a specific Steam Play compatibility tool** -> select **Armada Proton NFS2015**.
 
 ### 2. Repair the EA Desktop Prefix
 Fixes the known empty `EA Desktop?` stub folder and disables EA's `IGO64.dll` / `IGO32.dll` overlay (fully reversible with `--restore`):
