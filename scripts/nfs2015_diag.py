@@ -40,6 +40,7 @@ EA_STATE_REL_PATHS = (
 )
 
 PROFILES_INFO = {
+    "play": "Clean gameplay mode: disables ir50_32.dll and turns off Proton/Wine debug logging.",
     "baseline-diag": "No overrides; captures Proton/Wine logs + live thread/hang snapshots.",
     "ea-cpuid-fix": "Fixes 32-bit ActivationUI vs 64-bit EA App AVX CPUID mismatch (FEX_HOSTFEATURES=disableavx).",
     "denuvo-smc-full": "Switches FEX SMC checks from mtrack page-faults to full checks + hides hypervisor bit + no esync.",

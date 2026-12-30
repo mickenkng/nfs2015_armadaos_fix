@@ -39,6 +39,14 @@ RUNS_DIR = CACHE_DIR / "runs"
 #   - fex_config: keys merged into FEX_APP_CONFIG JSON (stored under ~/.cache so pressure-vessel sees it)
 #   - env: environment variables exported before exec'ing the game
 PROFILES: dict[str, dict[str, Any]] = {
+    "play": {
+        "description": "Clean gameplay mode: disables ir50_32.dll and turns off Proton/Wine debug logging for full performance.",
+        "fex_config": {},
+        "env": {
+            "WINEDLLOVERRIDES": "ir50_32=d",
+            "WINEDEBUG": "-all",
+        },
+    },
     "baseline-diag": {
         "description": "No compatibility overrides; captures Proton + Wine + process/hang diagnostics.",
         "fex_config": {},

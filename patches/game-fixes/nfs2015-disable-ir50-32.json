@@ -1,0 +1,15 @@
+{
+  "id": "nfs2015-disable-ir50-32",
+  "title": "Disable legacy Indeo 5 codec (ir50_32)",
+  "why": "NFS 2015 calls dxdiagn.dll which probes ir50_32.dll and aborts delay-loading winedmo.dll!winedmo_create_video_decoder",
+  "when": {
+    "game.steam_appid": [
+      "1262540"
+    ]
+  },
+  "change": {
+    "dll": {
+      "ir50_32": "d"
+    }
+  }
+}

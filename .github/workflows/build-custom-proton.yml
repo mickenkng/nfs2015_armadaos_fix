@@ -67,6 +67,7 @@ jobs:
           ap="armada-upstream/packages/armada-proton"
           cp patches/FEX/*.patch "${ap}/patches/FEX/"
           cp patches/wine/*.patch "${ap}/patches/wine/"
+          cp patches/game-fixes/*.json "${ap}/game-fixes/fixes/"
 
           # Install side-by-side as armada-proton-nfs2015 so stock Armada Proton is untouched
           python3 - "${ap}/build.sh" "${TOOL_DIR_NAME}" <<'PY'

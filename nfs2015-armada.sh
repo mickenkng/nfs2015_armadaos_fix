@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# User-friendly entrypoint for Need for Speed (2015) Armada OS diagnostics & fixes.
+# User-friendly entrypoint for Need for Speed (2015) Armada OS fix & tools.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,29 +18,32 @@ fi
 while true; do
     echo ""
     echo "============================================================"
-    echo "  Need for Speed (2015) — Armada OS Fix & Diagnostics Tool"
+    echo "  Need for Speed (2015) — Armada OS Fix & Utilities"
     echo "============================================================"
-    echo "  1) Run Doctor (inspect OS, Proton, NFS 2015 & EA prefix)"
-    echo "  2) Install patched Armada Proton NFS2015 (cross-thread DR + Denuvo fix)"
-    echo "  3) Install latest official Armada Proton"
-    echo "  4) Fix EA Desktop prefix (stub link + disable IGO overlay)"
-    echo "  5) Install Steam launch wrapper & hang monitor"
-    echo "  6) Switch test profile (baseline / ea-cpuid / denuvo-smc / dbrv-diag)"
-    echo "  7) Collect & triage logs (creates redacted .tar.gz bundle)"
-    echo "  8) Back up EA login session & .dlf license (backup-ea)"
-    echo "  9) Restore EA login session & .dlf license (restore-ea)"
-    echo " 10) Undo EA prefix fixes"
+    echo "  1) Install / update Armada Proton NFS2015 (recommended)"
+    echo "  2) Back up EA login session & .dlf license (backup-ea)"
+    echo "  3) Restore EA login session & .dlf license (restore-ea)"
+    echo "  4) Repair EA Desktop prefix (stub link + disable IGO overlay)"
+    echo "  5) Undo EA prefix repairs"
+    echo "  6) Run environment check (doctor)"
+    echo "  7) Install latest official Armada Proton"
+    echo "  8) Install optional Steam diagnostic wrapper"
+    echo "  9) Switch diagnostic wrapper profile"
+    echo " 10) Collect & triage diagnostic logs (.tar.gz)"
     echo "  q) Quit"
     echo ""
     read -r -p "Choose an option [1-10, q]: " choice
     echo ""
     case "${choice}" in
-        1) python3 "${DIAG_PY}" doctor || true ;;
-        2) python3 "${DIAG_PY}" install-custom-proton || true ;;
-        3) python3 "${DIAG_PY}" install-armada-proton || true ;;
+        1) python3 "${DIAG_PY}" install-custom-proton || true ;;
+        2) python3 "${DIAG_PY}" backup-ea || true ;;
+        3) python3 "${DIAG_PY}" restore-ea || true ;;
         4) python3 "${DIAG_PY}" fix-prefix || true ;;
-        5) python3 "${DIAG_PY}" install-wrapper || true ;;
-        6)
+        5) python3 "${DIAG_PY}" fix-prefix --restore || true ;;
+        6) python3 "${DIAG_PY}" doctor || true ;;
+        7) python3 "${DIAG_PY}" install-armada-proton || true ;;
+        8) python3 "${DIAG_PY}" install-wrapper || true ;;
+        9)
             python3 "${DIAG_PY}" set-profile || true
             echo ""
             read -r -p "Enter profile name (or press Enter to keep current): " pname
@@ -48,10 +51,7 @@ while true; do
                 python3 "${DIAG_PY}" set-profile "${pname}" || true
             fi
             ;;
-        7) python3 "${DIAG_PY}" collect-logs || true ;;
-        8) python3 "${DIAG_PY}" backup-ea || true ;;
-        9) python3 "${DIAG_PY}" restore-ea || true ;;
-        10) python3 "${DIAG_PY}" fix-prefix --restore || true ;;
+        10) python3 "${DIAG_PY}" collect-logs || true ;;
         q|Q) exit 0 ;;
         *) echo "Invalid selection: ${choice}" ;;
     esac

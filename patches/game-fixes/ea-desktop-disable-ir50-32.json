@@ -1,0 +1,24 @@
+{
+  "id": "ea-desktop-disable-ir50-32",
+  "title": "Disable legacy Indeo 5 codec (ir50_32) for EA App / NFS 2015",
+  "why": "When NFS 2015 is launched via standalone EA App or directly, dxdiagn.dll probes ir50_32.dll and aborts delay-loading winedmo.dll!winedmo_create_video_decoder",
+  "when": {
+    "program.name": [
+      "eadesktop.exe",
+      "link2ea.exe",
+      "nfs16.exe"
+    ]
+  },
+  "except": [
+    {
+      "game.steam_appid": [
+        "1262540"
+      ]
+    }
+  ],
+  "change": {
+    "dll": {
+      "ir50_32": "d"
+    }
+  }
+}
